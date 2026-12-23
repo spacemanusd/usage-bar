@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { clockTime, describe, levelColor, meter, toLimits, until } from './register'
+import { clockTime, describe, levelColor, meter, toChatGPT, toLimits, until } from './register'
 
 const H = 3_600_000
 const T0 = Date.parse('2026-10-31T12:00:00')
@@ -22,7 +22,7 @@ test('helpers: order, meter, colors, times, text for Claude', () => {
   expect(until(T0 + 76 * H, T0)).toBe('in 3d 4h')
   expect(until(T0 - 1, T0)).toBe('now')
   expect(clockTime(T0 + 3 * H + 40 * 60_000, T0)).toBe('3:40 PM')
-  expect(clockTime(T0 + 76 * H, T0)).toBe('Tue 4:00 PM')
+  expect(clockTime(T0 + 76 * H, T0)).toBe('Tue 3:00 PM') // the clocks went back on Nov 1
   expect(describe(ls, T0)).toContain('5-hour limit: 58% used, resets in 2h 10m')
   expect(describe([], T0)).toContain('No usage reading yet')
 })
@@ -93,6 +93,25 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(String(r.result)).toContain('5-hour limit: 83% used')
   })
 }
+
+test('ChatGPT limits from room-switch show in the panel and in check_usage', async ($, on) => {
+  setup(on, () => READING)
+  const info = { models: [], limits: [{ name: '5h', pct: 5, resetsAt: (T0 + 3 * H) / 1000 }, { name: '7d', pct: 17, resetsAt: (T0 + 76 * H) / 1000 }] }
+  on('state.get', { plugin: 'room-switch', key: 'info' } as never, () => ({ value: { value: info, version: 1 } }) as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'usage-bar', args: '' } as never)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  for (const text of [/^Claude$/, /58%/, /^ChatGPT$/, / 5%/, /17%/, /resets in 3h 0m/]) expect(await band.find({ type: 'Text', text })).toBeDefined()
+  await band.unmount()
+  const said = String((await $.tool.call({ tool: 'mcp__usage-bar__check_usage' })).result)
+  expect(said).toContain('ChatGPT (Codex), a separate plan:\n5-hour limit: 5% used, resets in 3h 0m')
+})
+
+test('ChatGPT: a window that has reset reads 0, and odd data shows nothing', () => {
+  expect(toChatGPT({ limits: [{ name: '5h', pct: 90, resetsAt: (T0 - 1000) / 1000 }] }, T0)).toEqual([{ kind: '5h', pct: 0, resetsAt: 0 }])
+  expect(toChatGPT(undefined, T0)).toEqual([])
+  expect(toChatGPT({ limits: 'x' }, T0)).toEqual([])
+})
 
 test('placement: band puts the chip beside the mic instead', { options: { placement: 'band' } }, async ($, on) => {
   setup(on, () => READING)

@@ -7,6 +7,9 @@ const limits = atom({ plugin: 'usage-bar', key: 'limits' } as const, [] as Limit
 const isOpen = atom({ plugin: 'usage-bar', key: 'isOpen' } as const, false)
 const now = atom({ plugin: 'usage-bar', key: 'now' } as const, 0)
 
+// ChatGPT's limits, kept by Sam's room-switch mod. Without that mod nothing extra shows.
+const ROOM = { plugin: 'room-switch', key: 'info' }
+
 // Tractor Beam palette (same as job-bar)
 const MINT = '#81B5A5'
 const TEAL = '#365455'
@@ -22,6 +25,8 @@ const LABELS: Record<string, { short: string; long: string }> = {
   five_hour: { short: '5h', long: '5-hour' },
   seven_day: { short: '7d', long: 'Weekly' },
   spend_limit: { short: '$', long: 'Spend' },
+  '5h': { short: '5h', long: '5-hour' },
+  '7d': { short: '7d', long: 'Weekly' },
 }
 const ORDER = ['five_hour', 'seven_day', 'spend_limit']
 
@@ -33,6 +38,20 @@ export const toLimits = (raw: readonly SessionRateLimit[]): Limit[] =>
   raw
     .map(r => ({ kind: r.kind, pct: Number(r.percentUsed) || 0, resetsAt: r.resetsAt ? Date.parse(r.resetsAt) || 0 : 0 }))
     .sort((a, b) => rank(a.kind) - rank(b.kind))
+
+// room-switch: [{ name: '5h', pct, resetsAt in seconds }]. A window that has reset since the reading is back at 0.
+export const toChatGPT = (info: unknown, at: number): Limit[] => {
+  const raw = (info as { limits?: unknown } | null | undefined)?.limits
+  if (!Array.isArray(raw)) return []
+  return raw.map((l: { name?: unknown; pct?: unknown; resetsAt?: unknown }) => {
+    const resetsAt = (Number(l.resetsAt) || 0) * 1000
+    const isOver = resetsAt > 0 && resetsAt <= at
+    return { kind: String(l.name), pct: isOver ? 0 : Number(l.pct) || 0, resetsAt: isOver ? 0 : resetsAt }
+  })
+}
+
+const chatGPT = async ($: EngineInterface, at: number) =>
+  toChatGPT(((await $.state.get(ROOM as never).catch(() => null)) as { value?: unknown } | null)?.value, at)
 
 export const levelColor = (pct: number) => (pct >= 90 ? ROSE : pct >= 70 ? AMBER : MINT)
 
@@ -108,23 +127,27 @@ function chip($: EngineInterface, e: ResolveInput, ls: Limit[], open: boolean) {
 }
 
 // The panel, boxed like Sam's tools and the jobs panel.
-function panel($: EngineInterface, e: ResolveInput, ls: Limit[], at: number, columns: number) {
+function panel($: EngineInterface, e: ResolveInput, ls: Limit[], gpt: Limit[], at: number, columns: number) {
   const { Box, Text } = $.ui.resolve(e)
+  const row = (who: string, l: Limit) => {
+    const [lf, lm] = meter(l.pct, 12)
+    return (
+      <Text key={`row-${who}-${l.kind}`}>
+        <Text color={GLOW}>{label(l.kind).long.padEnd(7)} </Text>
+        <Text color={levelColor(l.pct)}>{lf}</Text>
+        <Text color={TEAL}>{lm}</Text>
+        <Text color={levelColor(l.pct)}> {String(Math.round(l.pct)).padStart(3)}%</Text>
+        <Text dimColor>  resets {until(l.resetsAt, at)}{l.resetsAt ? ` · ${clockTime(l.resetsAt, at)}` : ''}</Text>
+      </Text>
+    )
+  }
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={MINT} paddingX={1} width={Math.min(64, columns)}>
       <Text color={GLOW} bold>◆ USAGE</Text>
-      {ls.map(l => {
-        const [lf, lm] = meter(l.pct, 12)
-        return (
-          <Text key={`row-${l.kind}`}>
-            <Text color={GLOW}>{label(l.kind).long.padEnd(7)} </Text>
-            <Text color={levelColor(l.pct)}>{lf}</Text>
-            <Text color={TEAL}>{lm}</Text>
-            <Text color={levelColor(l.pct)}> {String(Math.round(l.pct)).padStart(3)}%</Text>
-            <Text dimColor>  resets {until(l.resetsAt, at)}{l.resetsAt ? ` · ${clockTime(l.resetsAt, at)}` : ''}</Text>
-          </Text>
-        )
-      })}
+      {gpt.length > 0 && <Text color={MINT} bold>Claude</Text>}
+      {ls.map(l => row('claude', l))}
+      {gpt.length > 0 && <Text color={AMBER} bold>ChatGPT</Text>}
+      {gpt.map(l => row('chatgpt', l))}
       <Text dimColor>Click the chip or type /usage-bar to close</Text>
     </Box>
   )
@@ -178,7 +201,9 @@ export const register: Register = (on, options) => {
     } catch {
       // fall back to the last reading
     }
-    return { result: describe(ls, await $.clock.now()) }
+    const at = await $.clock.now()
+    const gpt = await chatGPT($, at)
+    return { result: gpt.length ? `Claude:\n${describe(ls, at)}\n\nChatGPT (Codex), a separate plan:\n${describe(gpt, at)}` : describe(ls, at) }
   })
 
   // Footer (default): the chip next to the jobs bar. Band: the chip beside the mic and model badge.
@@ -204,7 +229,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column">
         {top}
-        {panel($, e, ls, at, e.props.bodyColumns ?? 64)}
+        {panel($, e, ls, await chatGPT($, at), at, e.props.bodyColumns ?? 64)}
       </Box>
     )
   })
