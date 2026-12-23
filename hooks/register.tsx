@@ -194,13 +194,6 @@ export const register: Register = (on, options) => {
     return { text: open ? 'Usage panel open.' : 'Usage panel closed.' }
   })
 
-  // room-switch's ChatGPT numbers in the bottom row were pressed: same as pressing the chip, with nothing printed in the chat.
-  on('state.set', { plugin: 'room-switch', key: 'usageClicks' } as never, async ($, e, next) => {
-    const r = await next(e)
-    await update($, isOpen, v => !v)
-    return r
-  })
-
   on('tool.call', { tool: 'mcp__usage-bar__check_usage' }, async $ => {
     let ls = await read($, limits)
     try {
